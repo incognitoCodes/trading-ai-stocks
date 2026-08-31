@@ -40,6 +40,8 @@ class ReportGenerator:
         dip_buys: list[dict] = None,
         dip_sells: list[dict] = None,
         deep_research: dict = None,
+        backtest_summary: str = None,
+        alt_opportunities: list[dict] = None,
     ) -> str:
         """Generate a complete institutional-grade HTML report and save to file."""
         date_str = datetime.now().strftime("%A, %B %d, %Y")
@@ -95,6 +97,10 @@ class ReportGenerator:
         if opportunities:
             html += self._thematic_opportunities_section(opportunities, theme_summaries)
 
+        # Cross-Asset Opportunities (gold / silver / commodities / crypto)
+        if alt_opportunities:
+            html += self._alt_opportunities_section(alt_opportunities)
+
         # Sector Strategy
         html += self._sector_strategy_section(sector_data, rotation_signals)
 
@@ -103,6 +109,20 @@ class ReportGenerator:
 
         # News & Catalysts
         html += self._news_catalysts_section(news_data)
+
+        # Backtest Validation (optional)
+        if backtest_summary:
+            html += (
+                '<div class="section"><h2 style="margin-top:0;">'
+                'Signal Backtest — Top Picks Validation</h2>'
+                '<p style="font-size:12px;color:#666;">Historical performance '
+                'of the composite signal on today\'s top-ranked tickers. '
+                'Past performance does not guarantee future results.</p>'
+                '<pre style="font-size:11px;line-height:1.5;overflow-x:auto;'
+                'background:#f8f9fa;border:1px solid #e8e8e8;border-radius:8px;'
+                'padding:14px;">'
+                f"{backtest_summary}</pre></div>"
+            )
 
         # Footer
         html += self._build_footer(date_str, time_str)
@@ -293,7 +313,7 @@ class ReportGenerator:
   * {{ margin: 0; padding: 0; box-sizing: border-box; }}
 
   body {{
-    font-family: 'Georgia', 'Times New Roman', serif;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
     background: var(--bg);
     color: var(--text);
     line-height: 1.6;
@@ -338,23 +358,25 @@ class ReportGenerator:
   /* Section */
   .section {{
     background: var(--card-bg);
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    margin: 16px auto;
+    border: 1px solid var(--border-light);
+    border-radius: 14px;
+    margin: 18px auto;
     max-width: 1100px;
     overflow: hidden;
+    box-shadow: 0 2px 12px rgba(16,24,40,0.06);
   }}
   .section-header {{
-    background: var(--primary);
+    background: linear-gradient(135deg, var(--primary-dark), var(--primary));
     color: white;
-    padding: 12px 24px;
-    font-family: 'Helvetica Neue', Arial, sans-serif;
-    font-size: 14px;
+    padding: 14px 24px;
+    font-family: -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+    font-size: 13.5px;
     font-weight: 600;
-    letter-spacing: 1px;
+    letter-spacing: 0.8px;
     text-transform: uppercase;
+    border-left: 4px solid var(--accent);
   }}
-  .section-body {{ padding: 20px 24px; }}
+  .section-body {{ padding: 22px 24px; }}
 
   /* Tables */
   table {{ width: 100%; border-collapse: collapse; font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 12px; }}
@@ -1432,6 +1454,58 @@ class ReportGenerator:
 
         html += "</div></div>"
         return html
+
+    def _alt_opportunities_section(self, groups: list[dict]) -> str:
+        """Cross-asset opportunities beyond equities (metals/commodities/crypto)."""
+        try:
+            from research_agents.alt_opportunities import RESEARCH_ASOF
+        except Exception:
+            RESEARCH_ASOF = ""
+
+        def _col(v, suffix="%"):
+            if v is None:
+                return '<span class="muted">—</span>'
+            cls = "positive" if v >= 0 else "negative"
+            return f'<span class="{cls}">{v:+.1f}{suffix}</span>'
+
+        body = (
+            '<p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:14px;">'
+            'Diversifiers beyond equities — precious metals, commodities and crypto '
+            'tradable on MooMoo. Momentum is live; the "why now" read is research-grounded'
+            + (f' (as of {RESEARCH_ASOF})' if RESEARCH_ASOF else '')
+            + '. Educational context, not advice.</p>'
+        )
+        for g in groups:
+            rows = ""
+            for r in g["instruments"]:
+                trend_color = {"Uptrend": "var(--success)", "Downtrend": "var(--danger)"}.get(
+                    r["trend"], "var(--text-muted)")
+                pos = f'{r["pos52"]}%' if r.get("pos52") is not None else "—"
+                rows += f"""
+      <tr>
+        <td><strong>{r['ticker']}</strong><br><span class="muted" style="font-size:10px;">{r['kind']}</span></td>
+        <td>${r['price']:,.2f}<br>{_col(r['day_pct'])}</td>
+        <td>{_col(r.get('ret_1m'))}</td>
+        <td>{_col(r.get('ret_3m'))}</td>
+        <td>{_col(r.get('ret_1y'))}</td>
+        <td style="color:{trend_color};font-weight:700;">{r['trend']}</td>
+        <td>{pos}</td>
+        <td style="font-size:11.5px;color:var(--text-secondary);line-height:1.5;">{r['insight']}</td>
+      </tr>"""
+            body += f"""
+    <div style="margin:16px 0 6px;font-size:15px;font-weight:700;color:var(--primary);">
+      {g['icon']} {g['group']}</div>
+    <div style="overflow-x:auto;"><table>
+      <tr><th>Instrument</th><th>Price / Day</th><th>1M</th><th>3M</th><th>1Y</th>
+          <th>Trend</th><th>52w&nbsp;pos</th><th style="min-width:280px;">Why now</th></tr>
+      {rows}
+    </table></div>"""
+        return (
+            '<div class="section"><div class="section-header">'
+            'Cross-Asset Opportunities &mdash; Metals &middot; Commodities &middot; Crypto'
+            '</div>'
+            f'<div class="section-body">{body}</div></div>'
+        )
 
     def _build_footer(self, date_str: str, time_str: str) -> str:
         return f"""

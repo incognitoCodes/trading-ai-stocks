@@ -199,6 +199,35 @@ def run(
         deep_research = {}
         logger.info("  No candidates for deep research")
 
+    # Step 8.5: Backtest top signal tickers (before the report so the
+    # summary can be included in the email)
+    backtest_summary = None
+    if do_backtest:
+        logger.info("Running backtests on top signal tickers...")
+        backtester = Backtester()
+        bt_tickers = signal_tickers[:10]
+        bt_data = {
+            t: price_data[t]
+            for t in bt_tickers
+            if t in price_data and price_data[t] is not None
+        }
+        if bt_data:
+            bt_results = backtester.backtest_batch(bt_data)
+            if bt_results:
+                backtest_summary = backtester.format_backtest_summary(bt_results)
+                logger.info(f"\n{backtest_summary}")
+
+    # Step 8b: Cross-asset opportunities (gold / silver / commodities / crypto)
+    alt_opps = None
+    try:
+        from research_agents.alt_opportunities import AltOpportunities
+        logger.info("Step 8b: Scanning cross-asset opportunities (metals/commodities/crypto)...")
+        alt_opps = AltOpportunities().build()
+        logger.info(f"  {sum(len(g['instruments']) for g in alt_opps)} instruments across "
+                    f"{len(alt_opps)} groups")
+    except Exception as e:
+        logger.warning(f"  Cross-asset opportunities skipped: {e}")
+
     # Step 9: Generate Report
     logger.info("Step 9/9: Generating report...")
     html = report_gen.generate(
@@ -213,6 +242,8 @@ def run(
         dip_buys=dip_buys,
         dip_sells=dip_sells,
         deep_research=deep_research,
+        backtest_summary=backtest_summary,
+        alt_opportunities=alt_opps,
     )
     logger.info("  Report generated")
 
@@ -227,17 +258,6 @@ def run(
                 "  Email not sent. Set RESEARCH_EMAIL_PASSWORD in .env "
                 "to enable email delivery."
             )
-
-    # Optional Backtest
-    if do_backtest:
-        logger.info("Running backtests (this may take a while)...")
-        backtester = Backtester()
-        bt_tickers = signal_tickers[:10]  # Backtest top signal tickers
-        if bt_tickers:
-            bt_data = {t: price_data[t] for t in bt_tickers if t in price_data and price_data[t] is not None}
-            bt_results = backtester.backtest_batch(bt_data)
-            summary = backtester.format_backtest_summary(bt_results)
-            logger.info(f"\n{summary}")
 
     elapsed = time.time() - start_time
     logger.info(f"=== Complete in {elapsed:.1f}s ===")
