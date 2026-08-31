@@ -121,6 +121,10 @@ ETF_INDEX = {
     "KORU": ("Korean equities / memory names", 3),
 }
 
+# Current-cycle research context — folded into per-event insights. As of the
+# date below; refresh (re-run the research) when the macro/memory regime shifts.
+RESEARCH_ASOF = "2026-08-31"
+
 
 def _yf_symbol(code: str) -> str:
     """MooMoo code -> yfinance ticker. US.SOXL->SOXL, SG.D05->D05.SI."""
@@ -314,6 +318,8 @@ class HoldingsInsightsAdvisor:
             })
 
         events.sort(key=lambda e: e.get("days_away", 999))
+        for e in events:
+            e["insight"] = self._event_insight(e, h)
 
         h["atr_pct"] = atr_pct
         h["trend"] = trend
@@ -325,6 +331,12 @@ class HoldingsInsightsAdvisor:
         h["ctx"] = UNDERLYING_CONTEXT.get(h["ticker"], {})
         # 2-week expected swing ≈ daily ATR × sqrt(10 trading days)
         h["exp_move_2w_pct"] = round(atr_pct * (10 ** 0.5), 1) if atr_pct else None
+        # Recent news on the key constituents (ETFs) or the stock itself
+        try:
+            h["news"] = self._gather_news(h)
+        except Exception as e:
+            logger.debug(f"news gather {sym} failed: {e}")
+            h["news"] = []
 
     @staticmethod
     def _company_events(tk, today) -> list[dict]:
@@ -418,8 +430,8 @@ class HoldingsInsightsAdvisor:
                         f"read-through for {index_desc} — sets the tone for the group.")
             else:
                 note = (f"{w} index weight — a beat/raise could lift {etf_ticker} "
-                        f"~{lev}× the {index_desc} reaction; a miss/guide-down hits "
-                        f"it just as hard.")
+                        f"~{lev}× the reaction in {index_desc}; a miss/guide-down "
+                        f"hits it just as hard.")
             out.append({
                 "type": "constituent_earnings",
                 "name": f"{c['n']} earnings",
@@ -428,6 +440,153 @@ class HoldingsInsightsAdvisor:
                 "weight": w, "constituent": c["t"], "note": note,
             })
         return out
+
+    # ------------------------------------------------------------------ #
+    # News — recent headlines for the ETF's key constituents (or the stock)
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _fetch_news(yf_symbol: str, match_terms: list, limit: int = 2,
+                    max_age_days: int = 21) -> list[dict]:
+        """Recent, relevant headlines for a ticker (yfinance news, current
+        `content`-nested format). Prefers titles that mention the name/ticker,
+        backfills with the most recent stories."""
+        try:
+            items = yf.Ticker(yf_symbol).news or []
+        except Exception:
+            return []
+        terms = [t.lower() for t in match_terms if t]
+        relevant, recent = [], []
+        for it in items:
+            c = it.get("content", {}) if isinstance(it, dict) else {}
+            if not isinstance(c, dict):
+                continue
+            title = (c.get("title") or "").strip()
+            if not title:
+                continue
+            if c.get("contentType") not in (None, "STORY"):
+                continue
+            prov = c.get("provider") or {}
+            publisher = prov.get("displayName", "") if isinstance(prov, dict) else str(prov)
+            pub = c.get("pubDate") or c.get("displayTime") or ""
+            dt = None
+            try:
+                if pub:
+                    dt = datetime.strptime(pub[:19], "%Y-%m-%dT%H:%M:%S")
+            except Exception:
+                dt = None
+            if dt and (datetime.utcnow() - dt).days > max_age_days:
+                continue
+            cu = c.get("canonicalUrl") or c.get("clickThroughUrl") or {}
+            url = cu.get("url", "") if isinstance(cu, dict) else ""
+            rec = {"title": title, "publisher": publisher, "published": dt, "url": url}
+            (relevant if any(t in title.lower() for t in terms) else recent).append(rec)
+        picked = list(relevant[:limit])
+        for r in recent:
+            if len(picked) >= limit:
+                break
+            picked.append(r)
+        return picked[:limit]
+
+    def _gather_news(self, h: dict) -> list[dict]:
+        """Constituent news for ETFs; own news for single stocks."""
+        out = []
+        if h["ticker"] in ETF_CONSTITUENTS:
+            picks = [c for c in ETF_CONSTITUENTS[h["ticker"]]
+                     if c["w"] in ("very high", "high", "read-through")][:5]
+            for c in picks:
+                sym = c["t"].split(".")[0]
+                name0 = c["n"].split()[0]
+                for it in self._fetch_news(c["t"], [sym, name0], limit=1):
+                    it["about"] = c["n"].replace(" (memory read-through)", "")
+                    it["about_ticker"] = sym
+                    out.append(it)
+        else:
+            name0 = (h.get("name") or h["ticker"]).split()[0]
+            for it in self._fetch_news(h["yf"], [h["ticker"], name0], limit=3):
+                it["about"] = h.get("name") or h["ticker"]
+                it["about_ticker"] = h["ticker"]
+                out.append(it)
+        out.sort(key=lambda x: x.get("published") or datetime.min, reverse=True)
+        return out[:5]
+
+    # ------------------------------------------------------------------ #
+    # Per-event insight — research-grounded read on what each catalyst means
+    # for THIS holding (not a generic description). Current-cycle facts as of
+    # RESEARCH_ASOF; the durable mechanism holds regardless.
+    # ------------------------------------------------------------------ #
+    def _event_insight(self, e: dict, h: dict) -> str:
+        t = e.get("type")
+        lev = UNDERLYING_CONTEXT.get(h["ticker"], {}).get(
+            "leverage", 3 if h.get("is_leveraged") else 1)
+        amp = f" {h['ticker']} amplifies ~{lev}×." if lev >= 2 else ""
+        x = f" (~{lev}×)" if lev >= 2 else ""
+        korea = h["ticker"] == "KORU"
+
+        if t in ("constituent_earnings", "earnings"):
+            base = (e.get("constituent") or h["ticker"]).split(".")[0]
+            if base == "AVGO":
+                return ("The key semis print before the group — watch the FORWARD AI "
+                        "guidance, not just the beat. Consensus ~$29B rev / ~$16B AI "
+                        "(>200% YoY), but AVGO fell ~12.6% in a day after its June beat "
+                        "for NOT raising its >$100B FY27 AI target. A raised AI backlog "
+                        f"lifts the whole AI-semis complex (NVDA/AMD/MRVL){amp} An "
+                        "in-line-but-unraised print can drag the group even on a beat.")
+            if base == "MU":
+                if korea:
+                    return ("Cleanest public read on the memory supercycle that drives "
+                            "Samsung & SK Hynix: HBM sold out through 2026, DRAM the "
+                            "tightest in ~15 years (Goldman ~4.9% gap); Micron guided "
+                            "~$33.5B rev / 81% GM / >$19 EPS. A strong print/guide is a "
+                            f"direct positive for Korea's memory names{amp} A pricing "
+                            "wobble is a direct negative.")
+                return ("The memory-cycle tell: HBM sold out through 2026, DRAM tightest "
+                        "in ~15 years, HBM4 ramping for NVIDIA's Vera Rubin; guided "
+                        "~$33.5B / 81% GM / >$19 EPS. Watch HBM4 ramp + pricing/allocation "
+                        f"guidance — strength confirms the up-cycle{amp}")
+            if base == "NVDA":
+                return ("The AI bellwether — sets risk appetite for the entire complex. "
+                        f"Read data-center/AI-GPU demand, Rubin ramp, guidance, China.{amp}")
+            if base == "AMD":
+                return ("Watch MI-series AI-GPU traction and data-center share vs NVIDIA; "
+                        f"a strong AI/data-center print supports the group.{amp}")
+            if base in ("005930", "000660"):
+                return ("Memory/HBM heavyweight — SK Hynix leads HBM for NVIDIA. Watch HBM "
+                        f"allocation and DRAM/NAND pricing.{amp}")
+            w = e.get("weight", "")
+            return (f"{w} index weight — a beat/raise supports the group, a miss/soft "
+                    f"guide drags it.{amp}")
+
+        if t == "macro":
+            n = e.get("name", "").lower()
+            if "fomc" in n:
+                return ("Decision + dot-plot + presser. Fed at 3.50–3.75% with ~55–65% "
+                        "odds of a Sept/Oct cut, so the surprise is binary: a dovish "
+                        f"cut/guide → semis rally{x}; a hawkish hold → high-beta semis "
+                        "sold. IV spikes into it and crushes after — the presser tone "
+                        "usually drives the bigger move than the decision itself.")
+            if "payroll" in n or "jobs" in n:
+                return ("The Fed's other mandate and the swing factor for the Sept 16 "
+                        "cut. Two soft prints already have markets leaning dovish; another "
+                        f"cool number (watch avg hourly earnings) cements cut odds → semis "
+                        f"bid{x}. A hot print (unemp ~4.1%) pushes the cut out → yields up, "
+                        "high-beta semis sold first.")
+            if "cpi" in n or "pce" in n:
+                gauge = "the Fed's preferred gauge" if "pce" in n else "the headline read"
+                return ("Semis are the market's longest-duration group, so this moves them "
+                        f"first ({gauge}). A cool core revives cut bets, real yields fall → "
+                        f"semis lead{x}; a hot print (June CPI 3.5% YoY, above the 2% "
+                        "target) → 'higher-for-longer,' multiples compress. Feeds straight "
+                        "into the Sept 16 FOMC.")
+            if "ppi" in n:
+                return ("Confirming/secondary inflation read — matters most if it diverges "
+                        "from CPI; a hot PPI pressures the hardware-margin narrative.")
+            if "retail" in n:
+                return ("Consumer-demand read; secondary for semis but a tell for "
+                        "consumer-electronics/AI-device demand. Weakness feeds recession "
+                        "worry that hits high-beta growth first.")
+            return e.get("note", "")
+
+        return e.get("note", "")
 
     # ------------------------------------------------------------------ #
     def scenarios(self, h: dict) -> dict:

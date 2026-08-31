@@ -9,11 +9,29 @@ weeks. Educational event analysis — NOT financial advice.
 import os
 from datetime import datetime
 
+try:
+    from research_agents.holdings_insights import RESEARCH_ASOF
+except Exception:
+    RESEARCH_ASOF = ""
+
 REPORT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "reports")
 
 
 def _pl_color(v):
     return "#00c853" if (v or 0) >= 0 else "#f44336"
+
+
+def _age(dt):
+    """Relative age string from a naive UTC datetime (or '')."""
+    if not dt:
+        return ""
+    delta = datetime.utcnow() - dt
+    if delta.days >= 1:
+        return f"{delta.days}d ago"
+    hrs = delta.seconds // 3600
+    if hrs >= 1:
+        return f"{hrs}h ago"
+    return "just now"
 
 
 class HoldingsReportGenerator:
@@ -71,6 +89,10 @@ class HoldingsReportGenerator:
   .col ul {{ margin:6px 0 0; padding-left:18px; font-size:12px; line-height:1.5; }}
   .mag {{ font-size:12px; font-weight:700; }}
   .lev-note {{ background:#fff8e1; border-left:3px solid #f9a825; padding:8px 12px; font-size:11.5px; color:#7a5b00; margin:10px 0 0; border-radius:4px; }}
+  .nw {{ font-size:12px; margin:4px 0; line-height:1.35; }}
+  .nw-tk {{ display:inline-block; background:#eceff1; color:#37474f; font-weight:700; font-size:9.5px; padding:1px 5px; border-radius:3px; margin-right:6px; vertical-align:middle; }}
+  .nw-t {{ color:#1a1a2e; }}
+  .nw-src {{ color:#999; font-size:10.5px; margin-left:6px; white-space:nowrap; }}
   .watch {{ font-size:11.5px; color:#555; margin-top:10px; }}
   .footer {{ text-align:center; color:#999; font-size:11px; margin-top:16px; }}
 </style></head><body><div class="container">
@@ -80,7 +102,8 @@ class HoldingsReportGenerator:
 </div>
 <div class="disclaimer"><strong>Educational event analysis — NOT financial advice.</strong>
   Bull/bear cases are scenario ranges driven by scheduled catalysts, not predictions or buy/sell
-  recommendations. Magnitudes are rough, derived from recent realized volatility (ATR).</div>
+  recommendations. Magnitudes are rough, derived from recent realized volatility (ATR).
+  Event insights reflect research{(' as of ' + RESEARCH_ASOF) if RESEARCH_ASOF else ''} plus live headlines.</div>
 {cards}
 {macro_html}
 <div class="footer">Trading AI · Holdings Insights · {date_str} {time_str} · scenarios only, not advice.</div>
@@ -105,10 +128,11 @@ class HoldingsReportGenerator:
         # event timeline
         evs = ""
         for e in h.get("events", [])[:8]:
+            insight = e.get("insight") or e.get("note", "")
             evs += (f'<div class="ev"><span class="d">{e["date"]} '
                     f'<span style="color:#888;">({e["days_away"]}d)</span></span>'
                     f'<span class="badge b-{e.get("impact","LOW")}">{e.get("impact","")}</span>'
-                    f'<span><strong>{e["name"]}</strong> — {e.get("note","")}</span></div>')
+                    f'<span><strong>{e["name"]}</strong> — {insight}</span></div>')
         if not evs:
             evs = '<div class="ev" style="color:#888;">No dated catalysts in the next 3 weeks.</div>'
 
@@ -117,6 +141,22 @@ class HoldingsReportGenerator:
         bear_ul = "".join(f"<li>{d}</li>" for d in bear.get("drivers", []))
         lev_note = (f'<div class="lev-note">⚠️ {s["leverage_note"]}</div>'
                     if s.get("leverage_note") else "")
+
+        # Key constituent news (ETFs) / recent news (single stocks)
+        news = h.get("news") or []
+        news_html = ""
+        if news:
+            hdr = "📰 Key constituent news" if lev >= 2 else "📰 Recent news"
+            rows = ""
+            for n in news[:5]:
+                meta = " · ".join(x for x in [n.get("publisher", ""), _age(n.get("published"))] if x)
+                rows += (f'<div class="nw"><span class="nw-tk">{n.get("about_ticker","")}</span>'
+                         f'<span class="nw-t">{n["title"]}</span>'
+                         f'<span class="nw-src">— {meta}</span></div>')
+            news_html = (
+                f'<div style="margin:10px 0 2px;">'
+                f'<div style="font-size:11px;color:#888;text-transform:uppercase;'
+                f'letter-spacing:.4px;margin-bottom:4px;">{hdr}</div>{rows}</div>')
 
         return f"""
 <div class="hcard">
@@ -143,7 +183,8 @@ class HoldingsReportGenerator:
   <div class="body">
     <div style="font-size:11px;color:#888;text-transform:uppercase;letter-spacing:.4px;margin-bottom:5px;">Upcoming catalysts</div>
     <div class="timeline">{evs}</div>
-    <div style="font-size:11px;color:#888;text-transform:uppercase;letter-spacing:.4px;margin-bottom:6px;">
+    {news_html}
+    <div style="font-size:11px;color:#888;text-transform:uppercase;letter-spacing:.4px;margin:10px 0 6px;">
       How it could move · key catalyst: <span style="color:#333;">{s.get('key_catalyst','')}</span></div>
     <div class="scen">
       <div class="col bull">
