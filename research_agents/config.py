@@ -93,6 +93,8 @@ BATCH_SIZE = 10           # Process tickers in batches of this size
 # Options Advisory Settings
 # ---------------------------------------------------------------------------
 OPTIONS_EMAIL_RECIPIENT = os.environ.get("OPTIONS_EMAIL_RECIPIENT", "")  # Private advisory
+# Weekly holdings insights — private, defaults to the options advisory recipient.
+HOLDINGS_EMAIL_RECIPIENT = os.environ.get("HOLDINGS_EMAIL_RECIPIENT", OPTIONS_EMAIL_RECIPIENT)
 OPTIONS_DTE_WEEKLY = (2, 9)       # Weekly options for portfolio trades
 OPTIONS_DTE_NEAR = (5, 14)        # Near-term expiry window (days)
 OPTIONS_DTE_MID = (14, 35)        # Mid-term / theta sweet spot
